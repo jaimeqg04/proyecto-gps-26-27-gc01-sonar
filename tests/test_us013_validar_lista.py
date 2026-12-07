@@ -12,7 +12,8 @@ def test_validate_guest_list_qr_in_window_out_of_time_and_duplicate() -> None:
 
     reg1 = service.register_in_guest_list(gl.token, "SYN-USR-201", "2026-12-05").registration
     reg2 = service.register_in_guest_list(gl.token, "SYN-USR-202", "2026-12-05").registration
-    assert reg1 is not None and reg2 is not None
+    assert reg1 is not None
+    assert reg2 is not None
 
     # 00:15 UTC == 01:15 Europe/Madrid (dentro de tramo)
     early = service.validate_guest_list_qr(
