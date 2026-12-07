@@ -289,7 +289,10 @@ class VipService:
                 snap = self._snapshot_payment_unlocked(state, now)
                 return PaymentSimulationResult(
                     success=False,
-                    message=f"Importe invalido: no puede superar su parte ({expected_max:.2f} EUR).",
+                    message=(
+                        "Importe invalido: no puede superar su parte "
+                        f"({expected_max:.2f} EUR)."
+                    ),
                     session=snap,
                 )
 
