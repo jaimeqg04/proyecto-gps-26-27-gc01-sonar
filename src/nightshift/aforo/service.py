@@ -147,53 +147,57 @@ class AforoService:
                     admitted=False,
                 )
 
-            ticket = self._tickets.get(qr_code)
-            if ticket is None:
-                return ScanResult(
-                    qr_code=qr_code,
-                    status=ScanStatus.INVALID,
-                    message="Codigo QR desconocido. Verifique la entrada e intente de nuevo.",
-                    icon="error",
-                    admitted=False,
-                )
+            return self._validate_ticket_unlocked(qr_code, now)
 
-            expected_sig = compute_qr_signature(ticket.qr_code, ticket.event_id)
-            if not hmac.compare_digest(ticket.signature, expected_sig):
-                return ScanResult(
-                    qr_code=qr_code,
-                    status=ScanStatus.INVALID,
-                    message="Codigo QR alterado o no autentico. Acceso denegado.",
-                    icon="error",
-                    admitted=False,
-                )
-
-            if qr_code in self._validated_qrs:
-                return ScanResult(
-                    qr_code=qr_code,
-                    status=ScanStatus.DUPLICATE,
-                    message="Entrada Duplicada: este codigo QR ya fue utilizado.",
-                    icon="warning",
-                    admitted=False,
-                )
-
-            if self._current_occupancy_unlocked() >= self._max_capacity:
-                return ScanResult(
-                    qr_code=qr_code,
-                    status=ScanStatus.CAPACITY_FULL,
-                    message="Aforo completo (100%): nuevos accesos bloqueados temporalmente.",
-                    icon="stop",
-                    admitted=False,
-                )
-
-            self._validated_qrs[qr_code] = now
+    def _validate_ticket_unlocked(self, qr_code: str, now: datetime) -> ScanResult:
+        """Valida autenticidad, unicidad y aforo de un QR con el lock adquirido."""
+        ticket = self._tickets.get(qr_code)
+        if ticket is None:
             return ScanResult(
                 qr_code=qr_code,
-                status=ScanStatus.PERMITTED,
-                message="Acceso Permitido",
-                icon="check",
-                admitted=True,
-                validated_at=now,
+                status=ScanStatus.INVALID,
+                message="Codigo QR desconocido. Verifique la entrada e intente de nuevo.",
+                icon="error",
+                admitted=False,
             )
+
+        expected_sig = compute_qr_signature(ticket.qr_code, ticket.event_id)
+        if not hmac.compare_digest(ticket.signature, expected_sig):
+            return ScanResult(
+                qr_code=qr_code,
+                status=ScanStatus.INVALID,
+                message="Codigo QR alterado o no autentico. Acceso denegado.",
+                icon="error",
+                admitted=False,
+            )
+
+        if qr_code in self._validated_qrs:
+            return ScanResult(
+                qr_code=qr_code,
+                status=ScanStatus.DUPLICATE,
+                message="Entrada Duplicada: este codigo QR ya fue utilizado.",
+                icon="warning",
+                admitted=False,
+            )
+
+        if self._current_occupancy_unlocked() >= self._max_capacity:
+            return ScanResult(
+                qr_code=qr_code,
+                status=ScanStatus.CAPACITY_FULL,
+                message="Aforo completo (100%): nuevos accesos bloqueados temporalmente.",
+                icon="stop",
+                admitted=False,
+            )
+
+        self._validated_qrs[qr_code] = now
+        return ScanResult(
+            qr_code=qr_code,
+            status=ScanStatus.PERMITTED,
+            message="Acceso Permitido",
+            icon="check",
+            admitted=True,
+            validated_at=now,
+        )
 
     def sync_offline_scans(self, synced_at: datetime | None = None) -> list[ScanResult]:
         """Sincroniza intentos offline confirmando como maximo una entrada por QR (US-001)."""
