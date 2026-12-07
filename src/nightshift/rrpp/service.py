@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import threading
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, time, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _FALLBACK_TIMEZONES: dict[str, tzinfo] = {
@@ -193,6 +193,80 @@ class RRPPService:
             )
 
 
+    @staticmethod
+    def _deny_guest_access(
+        qr_code: str,
+        status: GuestAccessStatus,
+        icon: str,
+        message: str,
+    ) -> GuestAccessDecision:
+        return GuestAccessDecision(
+            qr_code=qr_code,
+            status=status,
+            icon=icon,
+            message=message,
+            applied_price=None,
+            admitted=False,
+        )
+
+    def _resolve_registration_and_tz_unlocked(
+        self, qr_code: str
+    ) -> tuple[
+        GuestListRegistration | None,
+        GuestList | None,
+        tzinfo | None,
+        GuestAccessDecision | None,
+    ]:
+        reg = self._registrations_by_qr.get(qr_code)
+        if not isinstance(reg, GuestListRegistration):
+            return None, None, None, self._deny_guest_access(
+                qr_code,
+                GuestAccessStatus.INVALID_QR,
+                "error",
+                "Referencia de lista desconocida o alterada.",
+            )
+        if qr_code in self._used_list_qrs:
+            return None, None, None, self._deny_guest_access(
+                qr_code,
+                GuestAccessStatus.ALREADY_USED,
+                "warning",
+                "Referencia ya utilizada.",
+            )
+        gl = self._lists[reg.list_token]
+        if not gl.timezone_name:
+            return None, None, None, self._deny_guest_access(
+                qr_code,
+                GuestAccessStatus.UNCONFIRMED_CONFIG,
+                "help",
+                "Zona horaria no configurada para el evento.",
+            )
+        tz = _resolve_timezone(gl.timezone_name)
+        if tz is None:
+            return None, None, None, self._deny_guest_access(
+                qr_code,
+                GuestAccessStatus.UNCONFIRMED_CONFIG,
+                "help",
+                "Zona horaria invalida para el evento.",
+            )
+        return reg, gl, tz, None
+
+    @staticmethod
+    def _match_time_window(
+        windows: tuple[RRPPTimeWindow, ...],
+        local_time: time,
+        boundary_policy: BoundaryPolicy | None,
+    ) -> tuple[RRPPTimeWindow | None, bool]:
+        for window in windows:
+            if local_time == window.cutoff_time:
+                if boundary_policy is None:
+                    return None, True
+                if boundary_policy == BoundaryPolicy.INCLUSIVE:
+                    return window, False
+                continue
+            if local_time < window.cutoff_time:
+                return window, False
+        return None, False
+
     def validate_guest_list_qr(
         self,
         qr_code: str,
@@ -201,79 +275,29 @@ class RRPPService:
     ) -> GuestAccessDecision:
         """Valida un QR de lista en puerta usando hora del servidor y zona horaria (US-013)."""
         if server_time is None:
-            return GuestAccessDecision(
-                qr_code=qr_code,
-                status=GuestAccessStatus.UNCONFIRMED_CONFIG,
-                icon="sync_problem",
-                message="Servicio de hora del servidor no disponible.",
-                applied_price=None,
-                admitted=False,
+            return self._deny_guest_access(
+                qr_code,
+                GuestAccessStatus.UNCONFIRMED_CONFIG,
+                "sync_problem",
+                "Servicio de hora del servidor no disponible.",
             )
 
         with self._lock:
-            reg = self._registrations_by_qr.get(qr_code)
-            if not isinstance(reg, GuestListRegistration):
-                return GuestAccessDecision(
-                    qr_code=qr_code,
-                    status=GuestAccessStatus.INVALID_QR,
-                    icon="error",
-                    message="Referencia de lista desconocida o alterada.",
-                    applied_price=None,
-                    admitted=False,
-                )
+            reg, gl, tz, error = self._resolve_registration_and_tz_unlocked(qr_code)
+            if error is not None or reg is None or gl is None or tz is None:
+                return error  # type: ignore[return-value]
 
-            if qr_code in self._used_list_qrs:
-                return GuestAccessDecision(
-                    qr_code=qr_code,
-                    status=GuestAccessStatus.ALREADY_USED,
-                    icon="warning",
-                    message="Referencia ya utilizada.",
-                    applied_price=None,
-                    admitted=False,
-                )
-
-            gl = self._lists[reg.list_token]
-            if not gl.timezone_name:
-                return GuestAccessDecision(
-                    qr_code=qr_code,
-                    status=GuestAccessStatus.UNCONFIRMED_CONFIG,
-                    icon="help",
-                    message="Zona horaria no configurada para el evento.",
-                    applied_price=None,
-                    admitted=False,
-                )
-
-            tz = _resolve_timezone(gl.timezone_name)
-            if tz is None:
-                return GuestAccessDecision(
-                    qr_code=qr_code,
-                    status=GuestAccessStatus.UNCONFIRMED_CONFIG,
-                    icon="help",
-                    message="Zona horaria invalida para el evento.",
-                    applied_price=None,
-                    admitted=False,
-                )
             local_time = server_time.astimezone(tz).time().replace(tzinfo=None)
-
-            matched_window: RRPPTimeWindow | None = None
-            for window in gl.windows:
-                if local_time == window.cutoff_time:
-                    if boundary_policy is None:
-                        return GuestAccessDecision(
-                            qr_code=qr_code,
-                            status=GuestAccessStatus.UNCONFIRMED_CONFIG,
-                            icon="help",
-                            message="Instante limite exacto sin regla inclusiva/exclusiva aprobada.",
-                            applied_price=None,
-                            admitted=False,
-                        )
-                    if boundary_policy == BoundaryPolicy.INCLUSIVE:
-                        matched_window = window
-                        break
-                    continue
-                if local_time < window.cutoff_time:
-                    matched_window = window
-                    break
+            matched_window, unconfirmed = self._match_time_window(
+                gl.windows, local_time, boundary_policy
+            )
+            if unconfirmed:
+                return self._deny_guest_access(
+                    qr_code,
+                    GuestAccessStatus.UNCONFIRMED_CONFIG,
+                    "help",
+                    "Instante limite exacto sin regla inclusiva/exclusiva aprobada.",
+                )
 
             self._used_list_qrs.add(qr_code)
             self._validated_qrs_by_rrpp.setdefault(reg.rrpp_synthetic_id, set()).add(qr_code)
@@ -283,7 +307,10 @@ class RRPPService:
                     qr_code=qr_code,
                     status=GuestAccessStatus.VALID_IN_WINDOW,
                     icon="check_circle",
-                    message=f"Acceso valido ({matched_window.label}): {matched_window.condition_description}.",
+                    message=(
+                        f"Acceso valido ({matched_window.label}): "
+                        f"{matched_window.condition_description}."
+                    ),
                     applied_price=matched_window.price,
                     admitted=True,
                 )
