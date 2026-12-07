@@ -7,19 +7,6 @@ import threading
 from datetime import datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-_FALLBACK_TIMEZONES: dict[str, tzinfo] = {
-    "UTC": timezone.utc,
-    "Europe/Madrid": timezone(timedelta(hours=1)),
-}
-
-
-def _resolve_timezone(timezone_name: str) -> tzinfo | None:
-    """Resuelve la zona horaria IANA con respaldo para entornos Windows sin tzdata."""
-    try:
-        return ZoneInfo(timezone_name)
-    except ZoneInfoNotFoundError:
-        return _FALLBACK_TIMEZONES.get(timezone_name)
-
 from nightshift.aforo.models import (
     AccessHistoryReport,
     DoorEmergencyState,
@@ -35,6 +22,20 @@ from nightshift.aforo.models import (
     SyntheticTicket,
     UserRole,
 )
+
+_FALLBACK_TIMEZONES: dict[str, tzinfo] = {
+    "UTC": timezone.utc,
+    "Europe/Madrid": timezone(timedelta(hours=1)),
+}
+
+
+def _resolve_timezone(timezone_name: str) -> tzinfo | None:
+    """Resuelve la zona horaria IANA con respaldo para entornos Windows sin tzdata."""
+    try:
+        return ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        return _FALLBACK_TIMEZONES.get(timezone_name)
+
 
 _DEFAULT_HMAC_KEY = b"nightshift-synthetic-qr-key-v1"
 
